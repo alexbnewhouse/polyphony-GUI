@@ -11,50 +11,19 @@ from pathlib import Path
 import streamlit as st
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
+from polyphony_gui.components import render_sidebar, require_project
 from polyphony_gui.db import (
-    list_projects,
-    load_project,
     get_documents,
     get_segments_preview,
     update_project_status,
 )
 
 st.set_page_config(page_title="Import Data — Polyphony", page_icon="📄", layout="wide")
-
-# ─── Sidebar ──────────────────────────────────────────────────────────────────
-with st.sidebar:
-    st.markdown("## 🎼 Polyphony")
-    st.caption("AI-assisted qualitative data analysis")
-    st.divider()
-    projects = list_projects()
-    if projects:
-        slugs = [p["slug"] for p in projects]
-        names = {p["slug"]: p["name"] for p in projects}
-        db_paths = {p["slug"]: p["db_path"] for p in projects}
-        current = st.session_state.get("active_project_slug")
-        if current not in slugs and slugs:
-            current = slugs[0]
-        selected = st.selectbox(
-            "Active Project",
-            options=slugs,
-            format_func=lambda s: names.get(s, s),
-            index=slugs.index(current) if current in slugs else 0,
-        )
-        if selected != st.session_state.get("active_project_slug"):
-            st.session_state.active_project_slug = selected
-            st.session_state.active_project_db = db_paths[selected]
-            st.session_state.active_project = load_project(db_paths[selected])
-            st.rerun()
+render_sidebar()
 
 # ─── Guard ────────────────────────────────────────────────────────────────────
-if not st.session_state.get("active_project"):
-    st.warning("Please select or create a project first.")
-    st.stop()
-
-p = st.session_state.active_project
-db_path = st.session_state.active_project_db
-project_id = p["id"]
-project_dir = Path(db_path).parent
+p, db_path, project_id = require_project()
+project_dir = Path(str(db_path)).parent
 
 # ─── Page ─────────────────────────────────────────────────────────────────────
 st.title("📄 Import Data")

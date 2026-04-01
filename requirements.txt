@@ -1,4 +1,6 @@
 streamlit>=1.30.0
 plotly>=5.18.0
 pandas>=2.2.0
-polyphony @ file:///Users/alexnewhouse/polyphony
+# polyphony is a local package — install it separately before running:
+#   pip install -e ../polyphony
+# (run.sh does this automatically)

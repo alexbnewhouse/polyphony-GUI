@@ -9,13 +9,7 @@ from pathlib import Path
 
 import streamlit as st
 
-# Make sure the polyphony package is importable
-_POLY_PATH = Path(__file__).parent.parent / "polyphony"
-if str(_POLY_PATH) not in sys.path:
-    sys.path.insert(0, str(_POLY_PATH))
-
 sys.path.insert(0, str(Path(__file__).parent))
-from polyphony_gui.db import list_projects, load_project
 
 # ─── Page config ──────────────────────────────────────────────────────────────
 st.set_page_config(
@@ -33,45 +27,8 @@ if "active_project_db" not in st.session_state:
 if "active_project" not in st.session_state:
     st.session_state.active_project = None
 
-# ─── Sidebar: project selector ────────────────────────────────────────────────
-with st.sidebar:
-    st.markdown("## 🎼 Polyphony")
-    st.caption("AI-assisted qualitative data analysis")
-    st.divider()
-
-    projects = list_projects()
-
-    if projects:
-        slugs = [p["slug"] for p in projects]
-        names = {p["slug"]: p["name"] for p in projects}
-        db_paths = {p["slug"]: p["db_path"] for p in projects}
-
-        current_slug = st.session_state.active_project_slug
-        if current_slug not in slugs:
-            current_slug = slugs[0]
-
-        selected = st.selectbox(
-            "Active Project",
-            options=slugs,
-            format_func=lambda s: names.get(s, s),
-            index=slugs.index(current_slug) if current_slug in slugs else 0,
-            key="sidebar_project_select",
-        )
-        if selected != st.session_state.active_project_slug:
-            st.session_state.active_project_slug = selected
-            st.session_state.active_project_db = db_paths[selected]
-            st.session_state.active_project = load_project(db_paths[selected])
-            st.rerun()
-
-        if st.session_state.active_project_slug and not st.session_state.active_project_db:
-            st.session_state.active_project_db = db_paths.get(st.session_state.active_project_slug)
-            st.session_state.active_project = load_project(st.session_state.active_project_db)
-
-    else:
-        st.info("No projects yet. Go to **Projects** to create one.")
-
-    st.divider()
-    st.caption("Navigate using the pages in the sidebar.")
+from polyphony_gui.components import render_sidebar
+render_sidebar()
 
 # ─── Main content ─────────────────────────────────────────────────────────────
 st.title("🎼 Polyphony")
