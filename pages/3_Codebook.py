@@ -347,41 +347,73 @@ with tab_manual:
 
 # ── Import CSV/YAML ───────────────────────────────────────────────────────────
 with tab_import_csv:
-    st.markdown("### Import Codebook from CSV")
+    st.markdown("### Import Codebook from CSV or YAML")
     st.markdown(
-        "Upload a CSV file with columns: `name`, `description`, `inclusion_criteria`, "
-        "`exclusion_criteria`, `level` (open/axial/selective)."
+        "Upload a CSV or YAML file with fields: `name`, `description`, "
+        "`inclusion_criteria`, `exclusion_criteria`, `level` (open/axial/selective)."
     )
 
-    uploaded_cb = st.file_uploader("Upload codebook CSV", type=["csv"])
+    uploaded_cb = st.file_uploader("Upload codebook file", type=["csv", "yaml", "yml"])
 
     if uploaded_cb:
         import pandas as pd
         import io
-        try:
-            df = pd.read_csv(io.BytesIO(uploaded_cb.read()))
-            st.dataframe(df.head(10), use_container_width=True, hide_index=True)
 
-            if st.button("Import this codebook", type="primary"):
+        def _rows_to_candidates(rows: list[dict]) -> list[dict]:
+            candidates = []
+            for row in rows:
+                if not isinstance(row, dict):
+                    continue
+                candidates.append({
+                    "name": str(row.get("name", "")).strip(),
+                    "description": str(row.get("description", "")).strip(),
+                    "inclusion_criteria": str(row.get("inclusion_criteria", "")).strip(),
+                    "exclusion_criteria": str(row.get("exclusion_criteria", "")).strip(),
+                    "level": str(row.get("level", "open")).strip(),
+                    "example_quotes": [],
+                })
+            return [c for c in candidates if c["name"]]
+
+        try:
+            file_name = (uploaded_cb.name or "").lower()
+            raw = uploaded_cb.read()
+            parsed_rows: list[dict] = []
+
+            if file_name.endswith(".csv"):
+                df = pd.read_csv(io.BytesIO(raw))
+                st.dataframe(df.head(10), use_container_width=True, hide_index=True)
                 if "name" not in df.columns:
                     st.error("CSV must have a 'name' column.")
                 else:
-                    candidates = []
-                    for _, row in df.iterrows():
-                        candidates.append({
-                            "name": str(row.get("name", "")).strip(),
-                            "description": str(row.get("description", "")).strip(),
-                            "inclusion_criteria": str(row.get("inclusion_criteria", "")).strip(),
-                            "exclusion_criteria": str(row.get("exclusion_criteria", "")).strip(),
-                            "level": str(row.get("level", "open")).strip(),
-                            "example_quotes": [],
-                        })
-                    candidates = [c for c in candidates if c["name"]]
+                    parsed_rows = df.to_dict(orient="records")
+            else:
+                import yaml
+
+                parsed = yaml.safe_load(raw.decode("utf-8"))
+                if isinstance(parsed, dict):
+                    parsed_rows = parsed.get("codes", []) if isinstance(parsed.get("codes"), list) else []
+                elif isinstance(parsed, list):
+                    parsed_rows = parsed
+                else:
+                    parsed_rows = []
+
+                preview_df = pd.DataFrame(parsed_rows) if parsed_rows else pd.DataFrame()
+                if not preview_df.empty:
+                    st.dataframe(preview_df.head(10), use_container_width=True, hide_index=True)
+                else:
+                    st.info("No preview rows found. YAML should be a list of code objects, or `{codes: [...]}`.")
+
+            candidates = _rows_to_candidates(parsed_rows)
+
+            if st.button("Import this codebook", type="primary"):
+                if not parsed_rows:
+                    st.error("No rows found in the uploaded file.")
+                else:
                     if not candidates:
-                        st.error("No valid codes found in CSV.")
+                        st.error("No valid codes found. Each code must include a non-empty `name`.")
                     else:
-                        cb_id = save_codebook_from_candidates(
-                            db_path, project_id, candidates, rationale="Imported from CSV"
+                        save_codebook_from_candidates(
+                            db_path, project_id, candidates, rationale="Imported from file"
                         )
                         st.success(f"Imported **{len(candidates)}** codes.")
                         st.rerun()

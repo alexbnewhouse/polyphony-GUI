@@ -6,7 +6,6 @@ Export codebook, assignments, audit log, and replication packages.
 
 import sys
 import io
-import json
 import tempfile
 import zipfile
 from pathlib import Path
@@ -19,7 +18,7 @@ from polyphony_gui.components import render_sidebar, require_project
 from polyphony_gui.db import (
     get_codebook,
     get_codes,
-    get_documents,
+    update_project_status,
 )
 
 st.set_page_config(page_title="Export — Polyphony", page_icon="📦", layout="wide")
@@ -27,6 +26,49 @@ render_sidebar()
 
 # ─── Guard ────────────────────────────────────────────────────────────────────
 p, db_path, project_id = require_project()
+db_mtime = Path(db_path).stat().st_mtime if Path(db_path).exists() else 0.0
+
+
+@st.cache_data(show_spinner=False)
+def _export_codebook_bytes(db_path: str, project_id: int, fmt: str, db_mtime: float) -> bytes:
+    _ = db_mtime  # cache invalidation key when DB contents change
+    from polyphony.db.connection import connect
+    from polyphony.io.exporters import export_codebook
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        out_path = Path(tmpdir) / f"codebook.{fmt}"
+        conn = connect(Path(db_path))
+        export_codebook(conn, project_id, out_path, format=fmt)
+        conn.close()
+        return out_path.read_bytes()
+
+
+@st.cache_data(show_spinner=False)
+def _export_assignments_bytes(db_path: str, project_id: int, fmt: str, db_mtime: float) -> bytes:
+    _ = db_mtime
+    from polyphony.db.connection import connect
+    from polyphony.io.exporters import export_assignments
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        out_path = Path(tmpdir) / f"assignments.{fmt}"
+        conn = connect(Path(db_path))
+        export_assignments(conn, project_id, out_path, format=fmt)
+        conn.close()
+        return out_path.read_bytes()
+
+
+@st.cache_data(show_spinner=False)
+def _export_audit_log_bytes(db_path: str, project_id: int, db_mtime: float) -> bytes:
+    _ = db_mtime
+    from polyphony.db.connection import connect
+    from polyphony.io.exporters import export_llm_log
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        out_path = Path(tmpdir) / "audit_log.jsonl"
+        conn = connect(Path(db_path))
+        export_llm_log(conn, project_id, out_path)
+        conn.close()
+        return out_path.read_bytes()
 
 st.title("📦 Export")
 st.markdown(f"**Project:** {p['name']}")
@@ -49,58 +91,34 @@ with tab_codebook:
         codes = get_codes(db_path, cb["id"])
         st.write(f"Codebook version **{cb['version']}** with **{len(codes)}** codes.")
 
-        from polyphony.db.connection import connect
-        from polyphony.io.exporters import export_codebook
-
         col_csv, col_json, col_yaml = st.columns(3)
 
         with col_csv:
-            if st.button("Download as CSV", use_container_width=True):
-                with tempfile.TemporaryDirectory() as tmpdir:
-                    out_path = Path(tmpdir) / "codebook.csv"
-                    conn = connect(Path(db_path))
-                    export_codebook(conn, project_id, out_path, format="csv")
-                    conn.close()
-                    data = out_path.read_bytes()
-                st.download_button(
-                    "📥 Save codebook.csv",
-                    data=data,
-                    file_name=f"{p['slug']}_codebook_v{cb['version']}.csv",
-                    mime="text/csv",
-                    use_container_width=True,
-                )
+            st.download_button(
+                "📥 Download CSV",
+                data=_export_codebook_bytes(db_path, project_id, "csv", db_mtime),
+                file_name=f"{p['slug']}_codebook_v{cb['version']}.csv",
+                mime="text/csv",
+                use_container_width=True,
+            )
 
         with col_json:
-            if st.button("Download as JSON", use_container_width=True):
-                with tempfile.TemporaryDirectory() as tmpdir:
-                    out_path = Path(tmpdir) / "codebook.json"
-                    conn = connect(Path(db_path))
-                    export_codebook(conn, project_id, out_path, format="json")
-                    conn.close()
-                    data = out_path.read_bytes()
-                st.download_button(
-                    "📥 Save codebook.json",
-                    data=data,
-                    file_name=f"{p['slug']}_codebook_v{cb['version']}.json",
-                    mime="application/json",
-                    use_container_width=True,
-                )
+            st.download_button(
+                "📥 Download JSON",
+                data=_export_codebook_bytes(db_path, project_id, "json", db_mtime),
+                file_name=f"{p['slug']}_codebook_v{cb['version']}.json",
+                mime="application/json",
+                use_container_width=True,
+            )
 
         with col_yaml:
-            if st.button("Download as YAML", use_container_width=True):
-                with tempfile.TemporaryDirectory() as tmpdir:
-                    out_path = Path(tmpdir) / "codebook.yaml"
-                    conn = connect(Path(db_path))
-                    export_codebook(conn, project_id, out_path, format="yaml")
-                    conn.close()
-                    data = out_path.read_bytes()
-                st.download_button(
-                    "📥 Save codebook.yaml",
-                    data=data,
-                    file_name=f"{p['slug']}_codebook_v{cb['version']}.yaml",
-                    mime="text/yaml",
-                    use_container_width=True,
-                )
+            st.download_button(
+                "📥 Download YAML",
+                data=_export_codebook_bytes(db_path, project_id, "yaml", db_mtime),
+                file_name=f"{p['slug']}_codebook_v{cb['version']}.yaml",
+                mime="text/yaml",
+                use_container_width=True,
+            )
 
         st.divider()
         st.markdown("**Preview**")
@@ -118,7 +136,6 @@ with tab_assignments:
     st.markdown("Download all segment-code assignments with rationales and confidence scores.")
 
     from polyphony.db.connection import connect
-    from polyphony.io.exporters import export_assignments
 
     conn = connect(Path(db_path))
     run_count = conn.execute(
@@ -133,36 +150,22 @@ with tab_assignments:
         col1, col2 = st.columns(2)
 
         with col1:
-            if st.button("Download assignments as CSV", use_container_width=True):
-                with tempfile.TemporaryDirectory() as tmpdir:
-                    out_path = Path(tmpdir) / "assignments.csv"
-                    conn = connect(Path(db_path))
-                    export_assignments(conn, project_id, out_path, format="csv")
-                    conn.close()
-                    data = out_path.read_bytes()
-                st.download_button(
-                    "📥 Save assignments.csv",
-                    data=data,
-                    file_name=f"{p['slug']}_assignments.csv",
-                    mime="text/csv",
-                    use_container_width=True,
-                )
+            st.download_button(
+                "📥 Download assignments (CSV)",
+                data=_export_assignments_bytes(db_path, project_id, "csv", db_mtime),
+                file_name=f"{p['slug']}_assignments.csv",
+                mime="text/csv",
+                use_container_width=True,
+            )
 
         with col2:
-            if st.button("Download assignments as JSON", use_container_width=True):
-                with tempfile.TemporaryDirectory() as tmpdir:
-                    out_path = Path(tmpdir) / "assignments.json"
-                    conn = connect(Path(db_path))
-                    export_assignments(conn, project_id, out_path, format="json")
-                    conn.close()
-                    data = out_path.read_bytes()
-                st.download_button(
-                    "📥 Save assignments.json",
-                    data=data,
-                    file_name=f"{p['slug']}_assignments.json",
-                    mime="application/json",
-                    use_container_width=True,
-                )
+            st.download_button(
+                "📥 Download assignments (JSON)",
+                data=_export_assignments_bytes(db_path, project_id, "json", db_mtime),
+                file_name=f"{p['slug']}_assignments.json",
+                mime="application/json",
+                use_container_width=True,
+            )
 
         # Quick preview
         with st.expander("Preview assignments"):
@@ -201,7 +204,6 @@ with tab_audit:
     )
 
     from polyphony.db.connection import connect
-    from polyphony.io.exporters import export_llm_log
 
     conn = connect(Path(db_path))
     call_count = conn.execute(
@@ -212,20 +214,13 @@ with tab_audit:
     st.metric("Total LLM calls logged", call_count)
 
     if call_count > 0:
-        if st.button("Download audit log (JSONL)", use_container_width=True):
-            with tempfile.TemporaryDirectory() as tmpdir:
-                out_path = Path(tmpdir) / "audit_log.jsonl"
-                conn = connect(Path(db_path))
-                export_llm_log(conn, project_id, out_path)
-                conn.close()
-                data = out_path.read_bytes()
-            st.download_button(
-                "📥 Save audit_log.jsonl",
-                data=data,
-                file_name=f"{p['slug']}_audit_log.jsonl",
-                mime="application/x-jsonlines",
-                use_container_width=True,
-            )
+        st.download_button(
+            "📥 Download audit log (JSONL)",
+            data=_export_audit_log_bytes(db_path, project_id, db_mtime),
+            file_name=f"{p['slug']}_audit_log.jsonl",
+            mime="application/x-jsonlines",
+            use_container_width=True,
+        )
 
         with st.expander("Preview recent calls"):
             conn = connect(Path(db_path))
@@ -293,6 +288,7 @@ with tab_replication:
                     zip_buffer.seek(0)
                     zip_data = zip_buffer.read()
 
+                update_project_status(db_path, project_id, "done")
                 st.success("Replication package ready!")
                 st.download_button(
                     "📥 Download Replication Package (.zip)",

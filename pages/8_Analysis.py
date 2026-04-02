@@ -14,7 +14,6 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 from polyphony_gui.components import render_sidebar, require_project
 from polyphony_gui.db import (
     get_codebook,
-    get_coding_runs,
     update_project_status,
 )
 
@@ -26,6 +25,40 @@ p, db_path, project_id = require_project()
 
 st.title("🔍 Analysis")
 st.markdown(f"**Project:** {p['name']}")
+
+
+def _prepare_theme_context(project_row: dict, focus: str, n_themes: int) -> dict:
+    """Inject user synthesis directives into the transient project context."""
+    patched = dict(project_row)
+    directives = [f"Target number of themes: {n_themes}"]
+    if focus:
+        directives.insert(0, f"Analytical focus: {focus}")
+
+    desc = (patched.get("description") or "").strip()
+    directive_block = "Theme synthesis directives:\n" + "\n".join(f"- {d}" for d in directives)
+    patched["description"] = f"{desc}\n\n{directive_block}" if desc else directive_block
+    return patched
+
+
+def _normalize_synthesis_result(result: object, focus: str, n_themes: int) -> object:
+    """Ensure the rendered result reflects synthesis settings chosen in the UI."""
+    if isinstance(result, dict):
+        normalized = dict(result)
+        themes = normalized.get("themes")
+        if isinstance(themes, list):
+            normalized["themes"] = themes[:n_themes]
+        normalized["target_theme_count"] = int(n_themes)
+        if focus:
+            normalized["analytical_focus"] = focus
+        return normalized
+
+    if isinstance(result, str):
+        header_parts = [f"Target themes: {int(n_themes)}"]
+        if focus:
+            header_parts.insert(0, f"Analytical focus: {focus}")
+        return f"{' | '.join(header_parts)}\n\n{result}"
+
+    return result
 
 tab_freq, tab_saturation, tab_cooccurrence, tab_themes = st.tabs([
     "Code Frequencies",
@@ -220,17 +253,31 @@ with tab_themes:
         conn = connect(Path(db_path))
         project_row = db_fetchone(conn, "SELECT * FROM project WHERE id = ?", (project_id,))
         _, _, supervisor = build_agent_objects(conn, project_id)
+        focus_value = focus.strip()
 
         with st.spinner("Synthesizing themes…"):
             try:
                 # synthesize_themes(agent, conn, project, codebook_version_id) -> str
+                project_for_synthesis = _prepare_theme_context(
+                    project_row,
+                    focus_value,
+                    int(n_themes),
+                )
                 result = synthesize_themes(
                     supervisor,
                     conn,
-                    project_row,
+                    project_for_synthesis,
                     _cb["id"],
                 )
-                st.session_state["last_synthesis"] = result
+                st.session_state["last_synthesis"] = _normalize_synthesis_result(
+                    result,
+                    focus_value,
+                    int(n_themes),
+                )
+                st.session_state["last_synthesis_meta"] = {
+                    "focus": focus_value,
+                    "target_theme_count": int(n_themes),
+                }
                 update_project_status(db_path, project_id, "analyzing")
             except Exception as e:
                 st.error(f"Theme synthesis failed: {e}")
@@ -240,6 +287,14 @@ with tab_themes:
         result = st.session_state["last_synthesis"]
         st.divider()
         st.markdown("### Synthesized Themes")
+        synthesis_meta = st.session_state.get("last_synthesis_meta", {})
+        if synthesis_meta.get("focus"):
+            st.caption(
+                f"Focus: {synthesis_meta['focus']} | "
+                f"Target themes: {synthesis_meta.get('target_theme_count', '—')}"
+            )
+        else:
+            st.caption(f"Target themes: {synthesis_meta.get('target_theme_count', '—')}")
 
         themes = result.get("themes", []) if isinstance(result, dict) else []
         if isinstance(result, str):

@@ -14,7 +14,7 @@ if ! python3 -c "import polyphony" 2>/dev/null; then
 fi
 
 # Ensure GUI dependencies are installed
-pip3 install streamlit plotly -q
+pip3 install -r requirements.txt -q
 
 echo ""
 echo "Starting Polyphony GUI..."

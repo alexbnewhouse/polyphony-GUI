@@ -4,7 +4,6 @@ Polyphony GUI — Discuss
 Review and resolve coding disagreements and flagged cases.
 """
 
-import json
 import sys
 from pathlib import Path
 
@@ -24,6 +23,25 @@ render_sidebar()
 
 # ─── Guard ────────────────────────────────────────────────────────────────────
 p, db_path, project_id = require_project()
+
+
+def _add_supervisor_flag_note(db_path: str, project_id: int, flag_id: int, content: str) -> None:
+    from polyphony.db.connection import connect, insert as db_insert, fetchone as db_fetchone
+
+    conn = connect(Path(db_path))
+    supervisor = db_fetchone(
+        conn,
+        "SELECT id FROM agent WHERE project_id = ? AND role = 'supervisor'",
+        (project_id,),
+    )
+    db_insert(conn, "discussion_turn", {
+        "flag_id": flag_id,
+        "agent_id": supervisor["id"] if supervisor else None,
+        "role": "supervisor",
+        "content": content,
+    })
+    conn.commit()
+    conn.close()
 
 st.title("💬 Discuss")
 st.markdown(f"**Project:** {p['name']}")
@@ -45,6 +63,22 @@ with tab_flags:
     else:
         st.write(f"**{len(flags)}** open flag(s)")
 
+        from polyphony.db.connection import connect, fetchall as db_fetchall
+
+        flag_ids = [f["id"] for f in flags]
+        turns_by_flag: dict[int, list[dict]] = {}
+        if flag_ids:
+            placeholders = ",".join("?" for _ in flag_ids)
+            conn = connect(Path(db_path))
+            turns = db_fetchall(
+                conn,
+                f"SELECT * FROM discussion_turn WHERE flag_id IN ({placeholders}) ORDER BY flag_id, id",
+                tuple(flag_ids),
+            )
+            conn.close()
+            for turn in turns:
+                turns_by_flag.setdefault(turn["flag_id"], []).append(turn)
+
         FLAG_TYPE_LABELS = {
             "ambiguous_segment": "⚠️ Ambiguous Segment",
             "code_overlap": "🔀 Code Overlap",
@@ -63,15 +97,7 @@ with tab_flags:
                 if flag.get("note"):
                     st.info(f"Coder note: {flag['note']}")
 
-                # Load discussion turns
-                from polyphony.db.connection import connect, fetchall as db_fetchall
-                conn = connect(Path(db_path))
-                turns = db_fetchall(
-                    conn,
-                    "SELECT * FROM discussion_turn WHERE flag_id = ? ORDER BY id",
-                    (flag["id"],),
-                )
-                conn.close()
+                turns = turns_by_flag.get(flag["id"], [])
 
                 if turns:
                     for t in turns:
@@ -91,26 +117,24 @@ with tab_flags:
                     note_btn = col_memo.form_submit_button("Add Note")
 
                 if resolve_btn and resolution.strip():
-                    resolve_flag(db_path, flag["id"], resolution.strip())
-                    st.success("Flag resolved.")
+                    if add_note_only:
+                        _add_supervisor_flag_note(db_path, project_id, flag["id"], resolution.strip())
+                        st.success("Note added.")
+                    else:
+                        resolve_flag(db_path, flag["id"], resolution.strip())
+                        st.success("Flag resolved.")
+                    update_project_status(db_path, project_id, "discussing")
                     st.rerun()
                 elif resolve_btn:
                     st.error("Please enter a resolution before resolving.")
 
                 if note_btn and resolution.strip():
-                    from polyphony.db.connection import connect, insert as db_insert, fetchone as db_fetchone3
-                    conn3 = connect(Path(db_path))
-                    supervisor3 = db_fetchone3(conn3, "SELECT id FROM agent WHERE project_id = ? AND role = 'supervisor'", (project_id,))
-                    db_insert(conn3, "discussion_turn", {
-                        "flag_id": flag["id"],
-                        "agent_id": supervisor3["id"] if supervisor3 else None,
-                        "role": "supervisor",
-                        "content": resolution.strip(),
-                    })
-                    conn3.commit()
-                    conn3.close()
+                    _add_supervisor_flag_note(db_path, project_id, flag["id"], resolution.strip())
+                    update_project_status(db_path, project_id, "discussing")
                     st.success("Note added.")
                     st.rerun()
+                elif note_btn:
+                    st.error("Please enter a note before saving.")
 
 # ── Disagreements ─────────────────────────────────────────────────────────────
 with tab_disagreements:
@@ -120,7 +144,7 @@ with tab_disagreements:
         "Review each one and decide on the final code assignment."
     )
 
-    from polyphony.db.connection import connect, fetchall as db_fetchall, fetchone as db_fetchone
+    from polyphony.db.connection import connect, fetchall as db_fetchall
 
     conn = connect(Path(db_path))
 
@@ -154,26 +178,46 @@ with tab_disagreements:
         else:
             st.write(f"**{len(disagreements)}** disagreement(s)")
 
-            for d in disagreements:
-                seg_id = d.get("segment_id")
+            seg_ids = [d.get("segment_id") for d in disagreements if d.get("segment_id") is not None]
+            seg_by_id: dict[int, dict] = {}
+            asgn_a_by_seg: dict[int, list[dict]] = {}
+            asgn_b_by_seg: dict[int, list[dict]] = {}
+
+            if seg_ids:
+                placeholders = ",".join("?" for _ in seg_ids)
                 conn2 = connect(Path(db_path))
-                seg = db_fetchone(conn2, "SELECT * FROM segment WHERE id = ?", (seg_id,))
-                # Get assignments from each coder with rationale
-                asgn_a = db_fetchall(
+                seg_rows = db_fetchall(
                     conn2,
-                    """SELECT c.name, a.confidence, a.rationale
-                       FROM assignment a JOIN code c ON c.id = a.code_id
-                       WHERE a.coding_run_id = ? AND a.segment_id = ?""",
-                    (run_a["id"], seg_id),
+                    f"SELECT id, text FROM segment WHERE id IN ({placeholders})",
+                    tuple(seg_ids),
                 )
-                asgn_b = db_fetchall(
+                asgn_a_rows = db_fetchall(
                     conn2,
-                    """SELECT c.name, a.confidence, a.rationale
+                    f"""SELECT a.segment_id, c.name, a.confidence, a.rationale
                        FROM assignment a JOIN code c ON c.id = a.code_id
-                       WHERE a.coding_run_id = ? AND a.segment_id = ?""",
-                    (run_b["id"], seg_id),
+                       WHERE a.coding_run_id = ? AND a.segment_id IN ({placeholders})""",
+                    (run_a["id"], *seg_ids),
+                )
+                asgn_b_rows = db_fetchall(
+                    conn2,
+                    f"""SELECT a.segment_id, c.name, a.confidence, a.rationale
+                       FROM assignment a JOIN code c ON c.id = a.code_id
+                       WHERE a.coding_run_id = ? AND a.segment_id IN ({placeholders})""",
+                    (run_b["id"], *seg_ids),
                 )
                 conn2.close()
+
+                seg_by_id = {row["id"]: row for row in seg_rows}
+                for row in asgn_a_rows:
+                    asgn_a_by_seg.setdefault(row["segment_id"], []).append(row)
+                for row in asgn_b_rows:
+                    asgn_b_by_seg.setdefault(row["segment_id"], []).append(row)
+
+            for d in disagreements:
+                seg_id = d.get("segment_id")
+                seg = seg_by_id.get(seg_id)
+                asgn_a = asgn_a_by_seg.get(seg_id, [])
+                asgn_b = asgn_b_by_seg.get(seg_id, [])
 
                 seg_txt = (seg["text"][:300] + "…") if seg and len(seg["text"]) > 300 else (seg["text"] if seg else "")
                 codes_a_str = ", ".join(a["name"] for a in asgn_a) or "(none)"
@@ -215,6 +259,7 @@ with tab_disagreements:
                             title=f"Disagreement resolution — Segment {seg_id}",
                             content=resolution_note.strip(),
                         )
+                        update_project_status(db_path, project_id, "discussing")
                         st.success("Decision saved as a memo.")
 
 # ── Memos ─────────────────────────────────────────────────────────────────────
@@ -238,6 +283,7 @@ with tab_memos:
             st.error("Both title and content are required.")
         else:
             add_memo(db_path, project_id, memo_title.strip(), memo_body.strip())
+            update_project_status(db_path, project_id, "discussing")
             st.success("Memo saved.")
             st.rerun()
 

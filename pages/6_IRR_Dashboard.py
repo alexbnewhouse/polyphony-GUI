@@ -13,9 +13,9 @@ import pandas as pd
 sys.path.insert(0, str(Path(__file__).parent.parent))
 from polyphony_gui.components import render_sidebar, require_project
 from polyphony_gui.db import (
-    get_codebook,
     get_irr_results,
     get_coding_runs,
+    update_project_status,
 )
 
 st.set_page_config(page_title="IRR Dashboard — Polyphony", page_icon="📊", layout="wide")
@@ -75,6 +75,7 @@ else:
         with st.spinner("Computing agreement metrics…"):
             irr = compute_irr(conn, project_id, run_a_id, run_b_id, scope=scope)
             conn.commit()
+            update_project_status(db_path, project_id, "irr")
 
         alpha = irr.get("krippendorff_alpha")
         kappa = irr.get("cohen_kappa")
@@ -86,6 +87,7 @@ else:
             "run_a_id": run_a_id, "run_b_id": run_b_id,
             "disagreements": irr.get("disagreements", []),
             "segment_count": irr.get("segment_count"),
+            "scope": scope,
         }
         conn.close()
         st.rerun()
@@ -142,7 +144,7 @@ if "last_irr" in st.session_state:
 
     # Per-code agreement (compute from assignments)
     st.markdown("### Per-Code Agreement")
-    from polyphony.db.connection import connect, fetchall as db_fetchall
+    from polyphony.db.connection import connect
 
     conn = connect(Path(db_path))
     try:
@@ -150,7 +152,10 @@ if "last_irr" in st.session_state:
         from polyphony.pipeline.irr import get_coding_matrix
 
         codes_a, codes_b, all_codes = get_coding_matrix(
-            conn, irr_data["run_a_id"], irr_data["run_b_id"], scope="all"
+            conn,
+            irr_data["run_a_id"],
+            irr_data["run_b_id"],
+            scope=irr_data.get("scope", "all"),
         )
         all_segs = set(codes_a.keys()) | set(codes_b.keys())
 
@@ -203,17 +208,23 @@ if "last_irr" in st.session_state:
             "These segments were coded differently by Coder A and Coder B. "
             "Review them in the **Discuss** tab to make final decisions."
         )
-
-        for d in disagreements[:20]:
-            seg_id = d.get("segment_id")
-            from polyphony.db.connection import connect, fetchone as db_fetchone2
+        shown = disagreements[:20]
+        seg_ids = [d.get("segment_id") for d in shown if d.get("segment_id") is not None]
+        seg_text_by_id = {}
+        if seg_ids:
+            placeholders = ",".join("?" for _ in seg_ids)
             conn2 = connect(Path(db_path))
-            seg = db_fetchone2(conn2, "SELECT text FROM segment WHERE id = ?", (seg_id,))
+            seg_rows = conn2.execute(
+                f"SELECT id, text FROM segment WHERE id IN ({placeholders})",
+                tuple(seg_ids),
+            ).fetchall()
             conn2.close()
+            seg_text_by_id = {row["id"]: row["text"] for row in seg_rows}
 
-            seg_txt = ""
-            if seg:
-                seg_txt = (seg["text"][:250] + "…") if len(seg["text"]) > 250 else seg["text"]
+        for d in shown:
+            seg_id = d.get("segment_id")
+            seg_raw = seg_text_by_id.get(seg_id, "")
+            seg_txt = (seg_raw[:250] + "…") if len(seg_raw) > 250 else seg_raw
 
             codes_a_str = ", ".join(sorted(d.get("codes_a", []))) or "(none)"
             codes_b_str = ", ".join(sorted(d.get("codes_b", []))) or "(none)"
